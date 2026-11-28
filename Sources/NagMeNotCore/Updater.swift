@@ -82,6 +82,25 @@ public enum UpdateInstaller {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/NagMeNot-update.log")
     }
 
+    /// The helper writes a one-line reason here when an install fails, so the app can say so on next launch.
+    public static var statusURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/NagMeNot/update-failed.txt")
+    }
+
+    /// Updates are downloaded and unpacked here (not $TMPDIR, which macOS cleans up on its own).
+    public static var workRoot: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/io.github.nagmenot/updates")
+    }
+
+    /// Returns (and removes) the reason the last install failed, if it did.
+    public static func takeFailureReport(at url: URL = statusURL) -> String? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        try? FileManager.default.removeItem(at: url)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// nil when the app at `target` can be replaced in place, otherwise a reason to show the user.
     public static func cannotReplaceReason(_ target: URL) -> String? {
         let path = target.path
@@ -103,7 +122,8 @@ public enum UpdateInstaller {
     /// version, and runs `xattr -cr` on it. Returns the staged .app, ready to swap in.
     public static func stage(_ release: ReleaseInfo, bundleID: String) async throws -> URL {
         let fm = FileManager.default
-        let work = fm.temporaryDirectory.appendingPathComponent("\(workPrefix)\(UUID().uuidString)")
+        try? fm.removeItem(at: workRoot)   // leftovers from an earlier, unfinished update
+        let work = workRoot.appendingPathComponent("\(workPrefix)\(UUID().uuidString)")
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
 
         let (downloaded, response) = try await URLSession.shared.download(from: release.zipURL)
@@ -136,15 +156,19 @@ public enum UpdateInstaller {
         return app
     }
 
-    /// The helper. Arguments: pid staged target relaunch quitTimeoutTicks log.
-    /// Waits for the old app to quit (forcing it if it hangs), swaps the new app in with a
-    /// backup to roll back to, runs `xattr -cr` on the result, and reopens it.
+    /// The helper. Arguments: pid staged target relaunch quitTimeoutTicks log status.
+    /// Waits for the old app to quit (forcing it if it hangs), checks the new app's signature,
+    /// swaps it in keeping a backup, runs `xattr -cr` on it, checks it again (rolling back if
+    /// it's bad), and reopens it. Every failure reopens whatever app is in place and writes a
+    /// one-line reason to the status file for the app to show.
     static let swapScript = #"""
-    pid="$1"; staged="$2"; target="$3"; relaunch="$4"; ticks="$5"; log="$6"
+    pid="$1"; staged="$2"; target="$3"; relaunch="$4"; ticks="$5"; log="$6"; status="$7"
+    { mkdir -p "$(dirname "$log")" && touch "$log"; } 2>/dev/null || log=/dev/null
     exec >>"$log" 2>&1
     echo "$(date '+%Y-%m-%d %H:%M:%S') update: pid=$pid target=$target"
     alive() { [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null; }
     waitgone() { n=0; while alive && [ $n -lt "$1" ]; do sleep 0.2; n=$((n+1)); done; }
+    verify() { /usr/bin/codesign --verify --deep --strict "$1"; }
     reopen() {
       [ "$relaunch" = 1 ] || return 0
       n=0
@@ -153,20 +177,35 @@ public enum UpdateInstaller {
         sleep 1
       done
     }
+    report() { echo "$1"; mkdir -p "$(dirname "$status")" 2>/dev/null; printf '%s\n' "$1" > "$status" 2>/dev/null; }
+    fail() { report "$1"; reopen; exit 1; }
+
     waitgone "$ticks"
     if alive; then echo "still running, sending TERM"; kill -TERM "$pid" 2>/dev/null; waitgone 25; fi
     if alive; then echo "still running, sending KILL"; kill -KILL "$pid" 2>/dev/null; waitgone 25; fi
-    if alive; then echo "old app won't quit, giving up"; exit 1; fi
+    if alive; then report "The old version wouldn't quit."; exit 1; fi
 
-    if [ ! -d "$staged" ]; then echo "nothing staged at $staged"; reopen; exit 1; fi
+    [ -d "$staged" ] || fail "The downloaded update was missing."
+    verify "$staged" || fail "The downloaded update is damaged."
+
+    # From here a logout or shutdown must not stop us between the two moves.
+    trap '' HUP INT TERM
     backup="$target.old-$$"
-    if ! mv "$target" "$backup"; then echo "couldn't move the old app aside"; reopen; exit 1; fi
+    mv "$target" "$backup" || fail "NagMeNot couldn't replace itself in $(dirname "$target")."
     if ! mv "$staged" "$target"; then
       echo "couldn't move the new app in, rolling back"
-      mv "$backup" "$target"; reopen; exit 1
+      if mv "$backup" "$target"; then fail "NagMeNot couldn't put the new version in place."; fi
+      report "The update failed and the old version couldn't be put back. It's at $backup"; exit 1
+    fi
+    /usr/bin/xattr -cr "$target"
+    if ! verify "$target"; then
+      echo "new app failed its check after the move, rolling back"
+      rm -rf "$target" && mv "$backup" "$target" && fail "The new version didn't pass its check, so the old one was put back."
+      report "The update failed and the old version couldn't be put back. It's at $backup"; exit 1
     fi
     rm -rf "$backup"
-    /usr/bin/xattr -cr "$target"
+    trap - HUP INT TERM
+    rm -f "$status"
     work="$(dirname "$(dirname "$staged")")"
     case "$(basename "$work")" in nagmenot-update-*) rm -rf "$work" ;; esac
     echo "installed"
@@ -178,11 +217,11 @@ public enum UpdateInstaller {
     /// - Parameter quitTimeout: seconds to wait for `waitForPID` to quit before forcing it.
     @discardableResult
     public static func launchSwap(staged: URL, target: URL, waitForPID: Int32, relaunch: Bool,
-                                  quitTimeout: Double = 15) throws -> pid_t {
-        try? FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                  quitTimeout: Double = 15, logURL: URL = logURL,
+                                  statusURL: URL = statusURL) throws -> pid_t {
         let ticks = max(1, Int(quitTimeout / 0.2))
         let args = ["/bin/sh", "-c", swapScript, "nagmenot-update", String(waitForPID), staged.path, target.path,
-                    relaunch ? "1" : "0", String(ticks), logURL.path]
+                    relaunch ? "1" : "0", String(ticks), logURL.path, statusURL.path]
 
         var attr = posix_spawnattr_t(bitPattern: 0)
         posix_spawnattr_init(&attr)
