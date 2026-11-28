@@ -1,26 +1,29 @@
 import Foundation
+import Combine
 import NagMeNotCore
 
 /// One dropped item and what happened to it.
 @MainActor
-final class Item: ObservableObject, Identifiable {
-    let id = UUID()
-    let url: URL
+public final class Item: ObservableObject, Identifiable {
+    public let id = UUID()
+    public let url: URL
     /// nil while it's being worked on.
-    @Published var result: UnquarantineResult?
+    @Published public var result: UnquarantineResult?
 
-    init(url: URL) { self.url = url }
+    public init(url: URL) { self.url = url }
 }
 
 /// The dropped apps, cleared one at a time so admin password prompts never stack up.
 @MainActor
-final class ItemList: ObservableObject {
-    @Published private(set) var items: [Item] = []
+public final class ItemList: ObservableObject {
+    @Published public private(set) var items: [Item] = []
     private var tail: Task<Void, Never>?
 
-    var isBusy: Bool { items.contains { $0.result == nil } }
+    public init() {}
 
-    func add(_ urls: [URL]) {
+    public var isBusy: Bool { items.contains { $0.result == nil } }
+
+    public func add(_ urls: [URL]) {
         for url in urls {
             let key = url.standardizedFileURL
             // Dropping the same app again runs it again instead of listing it twice.
@@ -31,12 +34,14 @@ final class ItemList: ObservableObject {
             let previous = tail
             tail = Task {
                 await previous?.value
-                item.result = await Unquarantine.clear(url)
+                let result = await Unquarantine.clear(url)
+                self.objectWillChange.send()   // views reading items[].result through the list refresh too
+                item.result = result
             }
         }
     }
 
-    func remove(_ item: Item) { items.removeAll { $0 === item } }
+    public func remove(_ item: Item) { items.removeAll { $0 === item } }
 
-    func clearFinished() { items.removeAll { $0.result != nil } }
+    public func clearFinished() { items.removeAll { $0.result != nil } }
 }

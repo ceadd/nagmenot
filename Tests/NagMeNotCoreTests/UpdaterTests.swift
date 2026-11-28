@@ -41,25 +41,44 @@ final class UpdaterTests: XCTestCase {
     // MARK: - Swap script
 
     private var dir: URL!
+    private var log: URL { dir.appendingPathComponent("update.log") }
+    private var status: URL { dir.appendingPathComponent("status.txt") }
+
     override func setUpWithError() throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("nmn-swap-\(UUID()) it's here")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
-    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+    override func tearDownWithError() throws {
+        _ = try? UpdateInstaller.run("/bin/chmod", ["-R", "u+w", dir.path])
+        try? FileManager.default.removeItem(at: dir)
+    }
 
+    /// A minimal real, ad-hoc signed app bundle whose version lives in a sealed resource.
     private func fakeApp(_ name: String, version: String) throws -> URL {
+        let fm = FileManager.default
         let app = dir.appendingPathComponent(name)
-        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
-        try version.write(to: app.appendingPathComponent("Contents/version.txt"), atomically: true, encoding: .utf8)
+        try fm.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: app.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+        let plist: [String: Any] = ["CFBundleIdentifier": "io.github.nagmenot.test", "CFBundleExecutable": "fake",
+                                    "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0"]
+        (plist as NSDictionary).write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true)
+        try fm.copyItem(atPath: "/usr/bin/true", toPath: app.appendingPathComponent("Contents/MacOS/fake").path)
+        try version.write(to: app.appendingPathComponent("Contents/Resources/version.txt"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(try UpdateInstaller.run("/usr/bin/codesign", ["--force", "-s", "-", app.path]), 0)
         return app
     }
     private func version(_ app: URL) throws -> String {
-        try String(contentsOf: app.appendingPathComponent("Contents/version.txt"), encoding: .utf8)
+        try String(contentsOf: app.appendingPathComponent("Contents/Resources/version.txt"), encoding: .utf8)
     }
-    private func wait(_ pid: pid_t) -> Int32 {
-        var status: Int32 = 0
-        waitpid(pid, &status, 0)
-        return (status >> 8) & 0xff
+    private func swap(_ staged: URL, _ target: URL, pid: Int32 = 0, quitTimeout: Double = 15) throws -> Int32 {
+        let spawned = try UpdateInstaller.launchSwap(staged: staged, target: target, waitForPID: pid, relaunch: false,
+                                                     quitTimeout: quitTimeout, logURL: log, statusURL: status)
+        var st: Int32 = 0
+        waitpid(spawned, &st, 0)
+        return (st >> 8) & 0xff
+    }
+    private func leftovers(in folder: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains(".old-") }
     }
 
     /// Runs the real swap script on two fake app bundles.
@@ -68,13 +87,12 @@ final class UpdaterTests: XCTestCase {
         let staged = try fakeApp("staged/NagMeNot.app", version: "new")
         setxattr(staged.path, "com.apple.quarantine", "0081;00000000;Test;", 19, 0, 0)
 
-        let pid = try UpdateInstaller.launchSwap(staged: staged, target: target, waitForPID: 0, relaunch: false)
-        XCTAssertEqual(wait(pid), 0)
+        XCTAssertEqual(try swap(staged, target), 0)
         XCTAssertEqual(try version(target), "new")
         XCTAssertLessThan(getxattr(target.path, "com.apple.quarantine", nil, 0, 0, 0), 0, "quarantine flag should be gone")
         XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
-        let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains(".old-") }
-        XCTAssertEqual(leftovers, [])
+        XCTAssertEqual(try leftovers(in: dir), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: status.path), "no failure report on success")
     }
 
     /// The old app refuses to quit (ignores TERM): the helper must force it closed, then swap.
@@ -87,23 +105,77 @@ final class UpdaterTests: XCTestCase {
         try hung.run()
 
         let started = Date()
-        let pid = try UpdateInstaller.launchSwap(staged: staged, target: target, waitForPID: hung.processIdentifier,
-                                                 relaunch: false, quitTimeout: 1)
-        XCTAssertEqual(wait(pid), 0)
+        XCTAssertEqual(try swap(staged, target, pid: hung.processIdentifier, quitTimeout: 1), 0)
         hung.waitUntilExit()
         XCTAssertFalse(hung.isRunning)
         XCTAssertEqual(try version(target), "new")
         XCTAssertLessThan(Date().timeIntervalSince(started), 15)
     }
 
-    /// Nothing to swap in: the old app stays where it was and the script reports failure.
+    /// Nothing to swap in: the old app stays where it was and the failure is reported.
     func testSwapRollsBackWhenStagedMissing() throws {
         let target = try fakeApp("NagMeNot.app", version: "old")
-        let staged = dir.appendingPathComponent("staged/NagMeNot.app")
-        let pid = try UpdateInstaller.launchSwap(staged: staged, target: target, waitForPID: 0, relaunch: false)
-        XCTAssertEqual(wait(pid), 1)
+        XCTAssertEqual(try swap(dir.appendingPathComponent("staged/NagMeNot.app"), target), 1)
         XCTAssertEqual(try version(target), "old")
-        let leftovers = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains(".old-") }
-        XCTAssertEqual(leftovers, [])
+        XCTAssertEqual(try leftovers(in: dir), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: status.path))
+    }
+
+    /// A staged update that was changed after download is refused before anything moves.
+    func testSwapRefusesDamagedUpdate() throws {
+        let target = try fakeApp("NagMeNot.app", version: "old")
+        let staged = try fakeApp("staged/NagMeNot.app", version: "new")
+        try "tampered".write(to: staged.appendingPathComponent("Contents/Resources/version.txt"), atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(try swap(staged, target), 1)
+        XCTAssertEqual(try version(target), "old")
+        XCTAssertEqual(try leftovers(in: dir), [])
+        XCTAssertTrue(try String(contentsOf: status, encoding: .utf8).contains("damaged"))
+    }
+
+    /// The folder holding the app can't be written: the old app is left alone.
+    func testSwapFailsCleanlyWhenTargetFolderReadOnly() throws {
+        let apps = dir.appendingPathComponent("apps")
+        let target = try fakeApp("apps/NagMeNot.app", version: "old")
+        let staged = try fakeApp("staged/NagMeNot.app", version: "new")
+        XCTAssertEqual(try UpdateInstaller.run("/bin/chmod", ["555", apps.path]), 0)
+
+        XCTAssertEqual(try swap(staged, target), 1)
+        XCTAssertEqual(try version(target), "old")
+        XCTAssertEqual(try leftovers(in: apps), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: status.path))
+    }
+
+    /// The old app was moved aside but the new one can't move in: the old one is put back.
+    func testSwapRollsBackWhenNewAppCannotMoveIn() throws {
+        let apps = dir.appendingPathComponent("apps")
+        let target = try fakeApp("apps/NagMeNot.app", version: "old")
+        let staged = try fakeApp("staged/NagMeNot.app", version: "new")
+        XCTAssertEqual(try UpdateInstaller.run("/bin/chmod", ["555", staged.deletingLastPathComponent().path]), 0)
+
+        XCTAssertEqual(try swap(staged, target), 1)
+        XCTAssertEqual(try version(target), "old")
+        XCTAssertEqual(try leftovers(in: apps), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: status.path))
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("rolling back"))
+    }
+
+    /// If the log can't be written, the helper still does its job (it used to exit at `exec`).
+    func testSwapStillWorksWhenLogIsUnwritable() throws {
+        let target = try fakeApp("NagMeNot.app", version: "old")
+        let staged = try fakeApp("staged/NagMeNot.app", version: "new")
+        let spawned = try UpdateInstaller.launchSwap(staged: staged, target: target, waitForPID: 0, relaunch: false,
+                                                     logURL: URL(fileURLWithPath: "/nonexistent-dir/x/update.log"),
+                                                     statusURL: status)
+        var st: Int32 = 0
+        waitpid(spawned, &st, 0)
+        XCTAssertEqual((st >> 8) & 0xff, 0)
+        XCTAssertEqual(try version(target), "new")
+    }
+
+    func testFailureReportIsReadOnce() throws {
+        try "The downloaded update is damaged.".write(to: status, atomically: true, encoding: .utf8)
+        XCTAssertEqual(UpdateInstaller.takeFailureReport(at: status), "The downloaded update is damaged.")
+        XCTAssertNil(UpdateInstaller.takeFailureReport(at: status))
     }
 }

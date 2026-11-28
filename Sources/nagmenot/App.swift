@@ -26,6 +26,7 @@ struct NagMeNotApp: App {
                     ScreenshotMode.run(list: list, openWindow: openWindow)
                 }
         }
+        .defaultSize(width: 640, height: 600)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .appInfo) {

@@ -30,6 +30,10 @@ final class UpdateManager: ObservableObject {
     /// Called once at launch: checks at most once a day.
     func checkOnLaunch() {
         guard isRealAppBundle, ScreenshotMode.outputDir == nil else { return }
+        if let reason = UpdateInstaller.takeFailureReport() {
+            state = .failed("The last update didn't install. \(reason) Details: ~/Library/Logs/NagMeNot-update.log")
+            return
+        }
         let last = UserDefaults.standard.double(forKey: Self.lastCheckKey)
         let forced = env["NAGMENOT_UPDATE_FEED"] != nil
         guard forced || Date().timeIntervalSince1970 - last > 24 * 3600 else { return }

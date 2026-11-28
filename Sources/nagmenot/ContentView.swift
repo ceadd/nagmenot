@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import NagMeNotCore
 
 struct ContentView: View {
     @EnvironmentObject var list: ItemList

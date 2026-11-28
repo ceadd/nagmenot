@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import NagMeNotCore
 
 /// Developer tool for the README images: `scripts/screenshots.sh` launches the app with
 /// NAGMENOT_SCREENSHOTS=<dir> and NAGMENOT_DEMO_FILES=<a:b:c>. The app photographs its own
