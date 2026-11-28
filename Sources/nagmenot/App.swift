@@ -1,0 +1,2 @@
+import NagMeNotCore
+print("NagMeNot")
