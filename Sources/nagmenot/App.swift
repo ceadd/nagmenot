@@ -18,7 +18,7 @@ struct NagMeNotApp: App {
             ContentView()
                 .environmentObject(list)
                 .environmentObject(updater)
-                .frame(minWidth: 520, minHeight: 360)
+                .frame(width: 560, height: 480)
                 .onAppear {
                     appDelegate.attach { [list] urls in list.add(urls) }
                     appDelegate.onQuit = { [updater] in updater.installOnQuitIfReady() }
@@ -26,8 +26,7 @@ struct NagMeNotApp: App {
                     ScreenshotMode.run(list: list, openWindow: openWindow)
                 }
         }
-        .defaultSize(width: 640, height: 600)
-        .windowResizability(.contentMinSize)
+        .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About NagMeNot") { openWindow(id: "about") }

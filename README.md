@@ -29,7 +29,7 @@
 > Not into crypto? A ⭐ on this repo helps more people find it, and that's free.
 
 <p align="center">
-  <img src="docs/images/main-working.png" width="720" alt="NagMeNot after clearing three apps">
+  <img src="docs/images/main-working.png" width="560" alt="NagMeNot after clearing three apps">
 </p>
 
 ## Why

@@ -49,7 +49,7 @@ struct ContentView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, minHeight: list.items.isEmpty ? 260 : 150)
+        .frame(maxWidth: .infinity, maxHeight: list.items.isEmpty ? .infinity : 150)
         .background(
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
