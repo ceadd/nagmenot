@@ -165,14 +165,14 @@ public enum UpdateInstaller {
     pid="$1"; staged="$2"; target="$3"; relaunch="$4"; ticks="$5"; log="$6"; status="$7"
     { mkdir -p "$(dirname "$log")" && touch "$log"; } 2>/dev/null || log=/dev/null
     exec >>"$log" 2>&1
-    echo "$(date '+%Y-%m-%d %H:%M:%S') update: pid=$pid target=$target"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') update: pid=$pid target=$target relaunch=$relaunch"
     alive() { [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null; }
     waitgone() { n=0; while alive && [ $n -lt "$1" ]; do sleep 0.2; n=$((n+1)); done; }
     verify() { /usr/bin/codesign --verify --deep --strict "$1"; }
     reopen() {
       [ "$relaunch" = 1 ] || return 0
       n=0
-      until /usr/bin/open "$target"; do
+      until /usr/bin/open "$target"; rc=$?; echo "open exited $rc"; [ $rc -eq 0 ]; do
         n=$((n+1)); [ $n -ge 5 ] && { echo "couldn't reopen"; return 1; }
         sleep 1
       done
@@ -210,6 +210,8 @@ public enum UpdateInstaller {
     case "$(basename "$work")" in nagmenot-update-*) rm -rf "$work" ;; esac
     echo "installed"
     reopen
+    sleep 2
+    echo "running after reopen: $(/usr/bin/pgrep -f "$target/Contents/MacOS/" | tr '\n' ' ')"
     exit 0
     """#
 
