@@ -30,6 +30,8 @@ public enum Unquarantine {
     /// `allowAdminPrompt` is true, retries through the standard macOS administrator prompt.
     public static func clear(_ app: URL, allowAdminPrompt: Bool = true) async -> UnquarantineResult {
         guard isAppBundle(app) else { return .notAnApp }
+        // xattr -r doesn't descend into a symlinked folder, so work on the real app.
+        let app = app.resolvingSymlinksInPath()
         let first = await run(xattr, ["-cr", app.path])
         let result = classify(status: first.status, stderr: first.stderr)
         guard result == .permissionDenied, allowAdminPrompt else { return result }

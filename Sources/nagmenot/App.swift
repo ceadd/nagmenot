@@ -20,7 +20,10 @@ struct NagMeNotApp: App {
                 .environmentObject(updater)
                 .frame(width: 560, height: 480)
                 .onAppear {
-                    appDelegate.attach { [list] urls in list.add(urls) }
+                    appDelegate.attach { [list, openWindow] urls in
+                        list.add(urls)
+                        openWindow(id: "main")   // in case only the About window is open
+                    }
                     appDelegate.onQuit = { [updater] in updater.installOnQuitIfReady() }
                     updater.checkOnLaunch()
                     ScreenshotMode.run(list: list, openWindow: openWindow)
@@ -31,6 +34,7 @@ struct NagMeNotApp: App {
             CommandGroup(replacing: .appInfo) {
                 Button("About NagMeNot") { openWindow(id: "about") }
                 Button("Check for Updates…") { Task { await updater.check(userInitiated: true) } }
+                    .disabled(updater.isBusy)
             }
             CommandGroup(replacing: .newItem) {}
         }
@@ -55,9 +59,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// Apps dropped on the Dock icon or opened with "Open With → NagMeNot".
-    func application(_ application: NSApplication, open urls: [URL]) {
-        let files = urls.filter { $0.isFileURL }
+    /// Apps dropped on the Dock icon or opened with "Open With → NagMeNot". These arrive as
+    /// "open documents" Apple Events. SwiftUI's own handling drops some of them on a cold launch
+    /// (macOS splits a multi-file open into several events), so take the events directly.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(
+            self, andSelector: #selector(handleOpenDocuments(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(kAEOpenDocuments))
+    }
+
+    @objc private func handleOpenDocuments(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        guard let direct = event.paramDescriptor(forKeyword: keyDirectObject) else { return }
+        let descriptors = direct.numberOfItems > 0
+            ? (1...direct.numberOfItems).compactMap { direct.atIndex($0) }
+            : [direct]
+        let files = descriptors.compactMap(\.fileURLValue).filter(\.isFileURL)
         if let handler { handler(files) } else { pending += files }
     }
 

@@ -48,9 +48,13 @@ final class UpdateManager: ObservableObject {
         state = .checking
         do {
             let release = try await UpdateChecker.fetchLatest()
-            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
-            guard current < release.version else { state = userInitiated ? .upToDate : .idle; return }
+            guard current < release.version else {
+                markChecked()
+                state = userInitiated ? .upToDate : .idle; return
+            }
+            releasePage = release.pageURL
             if let reason = UpdateInstaller.cannotReplaceReason(Bundle.main.bundleURL) {
+                markChecked()
                 state = .unavailable("NagMeNot \(release.version) is available. \(reason)"); return
             }
             await download(release)
@@ -64,11 +68,22 @@ final class UpdateManager: ObservableObject {
         state = .downloading(release.version)
         do {
             staged = try await UpdateInstaller.stage(release, bundleID: bundleID)
+            markChecked()
             state = .ready(release.version)
             if env["NAGMENOT_UPDATE_AUTORESTART"] == "1" { restartNow() }   // end-to-end test hook
         } catch {
             state = .failed(error.localizedDescription)
         }
+    }
+
+    /// The page of the newest release, for when it can't be installed automatically.
+    private(set) var releasePage: URL?
+
+    private func markChecked() { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey) }
+
+    /// True while a check or download is under way.
+    var isBusy: Bool {
+        switch state { case .checking, .downloading: return true; default: return false }
     }
 
     func dismiss() {

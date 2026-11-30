@@ -1,6 +1,5 @@
 import Foundation
 import Combine
-import NagMeNotCore
 
 /// One dropped item and what happened to it.
 @MainActor

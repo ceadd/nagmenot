@@ -15,15 +15,27 @@ struct UpdateBanner: View {
             bar(icon: "arrow.down.circle", text: "Downloading NagMeNot \(v)…") { ProgressView().controlSize(.small) }
         case .checking:
             bar(icon: "arrow.triangle.2.circlepath", text: "Checking for updates…") { ProgressView().controlSize(.small) }
-        case .upToDate, .unavailable, .failed:
+        case .unavailable:
             bar(icon: "info.circle", text: updater.statusText) {
-                Button { updater.dismiss() } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.borderless)
-                    .help("Dismiss")
+                if let page = updater.releasePage {
+                    Button("Download") { NSWorkspace.shared.open(page) }
+                        .help("Open the release page on GitHub")
+                }
+                dismissButton
+            }
+        case .upToDate, .failed:
+            bar(icon: "info.circle", text: updater.statusText) {
+                dismissButton
             }
         case .idle:
             EmptyView()
         }
+    }
+
+    private var dismissButton: some View {
+        Button { updater.dismiss() } label: { Image(systemName: "xmark") }
+            .buttonStyle(.borderless)
+            .help("Dismiss")
     }
 
     private func bar<Trailing: View>(icon: String, text: String, @ViewBuilder trailing: () -> Trailing) -> some View {
