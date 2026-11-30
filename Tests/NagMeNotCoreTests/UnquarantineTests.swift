@@ -20,6 +20,21 @@ final class UnquarantineTests: XCTestCase {
         getxattr(url.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0
     }
 
+    func testClearsEverythingInsideASymlinkedApp() async throws {
+        let fm = FileManager.default
+        let real = dir.appendingPathComponent("Real/Thing.app")
+        let inner = real.appendingPathComponent("Contents/MacOS")
+        try fm.createDirectory(at: inner, withIntermediateDirectories: true)
+        quarantine(real); quarantine(inner)
+        let link = dir.appendingPathComponent("Thing.app")
+        try fm.createSymbolicLink(at: link, withDestinationURL: real)
+
+        let result = await Unquarantine.clear(link, allowAdminPrompt: false)
+        XCTAssertEqual(result, .cleared)
+        XCTAssertFalse(hasQuarantine(real))
+        XCTAssertFalse(hasQuarantine(inner), "the flag inside the linked app must be cleared too")
+    }
+
     func testIsAppBundle() throws {
         let fm = FileManager.default
         let app = dir.appendingPathComponent("Thing.app")

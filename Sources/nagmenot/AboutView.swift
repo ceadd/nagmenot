@@ -27,7 +27,7 @@ struct AboutView: View {
                     Button("Restart Now") { updater.restartNow() }
                 } else {
                     Button("Check for Updates") { Task { await updater.check(userInitiated: true) } }
-                        .disabled(updater.state == .checking)
+                        .disabled(updater.isBusy)
                 }
             }
         }
