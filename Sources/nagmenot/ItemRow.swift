@@ -55,6 +55,10 @@ struct ItemRow: View {
         case .cancelled: return "Cancelled, your password is needed to change this app"
         case .notPermitted:
             return "macOS blocked this. Allow NagMeNot in System Settings → Privacy & Security → App Management, then drop it again."
+        case .readOnlyDisk:
+            return "This disk is read-only. Copy the app to Applications first, then drop that copy here."
+        case .locked(let name):
+            return "“\(name)” is locked. In Finder, choose File → Get Info, untick Locked, then drop the app again."
         case .permissionDenied: return "Your account can't change this app"
         case .failed(let message): return "Failed: \(message)"
         }
@@ -80,7 +84,7 @@ struct ItemRow: View {
         switch item.result {
         case .cleared: return .green
         case .notAnApp, .cancelled: return .secondary
-        case .notPermitted: return .orange
+        case .notPermitted, .readOnlyDisk, .locked: return .orange
         default: return .red
         }
     }

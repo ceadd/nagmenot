@@ -2,7 +2,7 @@ import AppKit
 import NagMeNotCore
 
 /// Checks GitHub for new releases once a day, downloads them in the background, and installs
-/// on restart (or when the app quits). The new version has `xattr -cr` run on it, so it never nags.
+/// on restart (or when the app quits). The new version has `xattr -crs` run on it, so it never nags.
 @MainActor
 final class UpdateManager: ObservableObject {
     enum State: Equatable {
@@ -72,7 +72,8 @@ final class UpdateManager: ObservableObject {
             state = .ready(release.version)
             if env["NAGMENOT_UPDATE_AUTORESTART"] == "1" { restartNow() }   // end-to-end test hook
         } catch {
-            state = .failed(error.localizedDescription)
+            if !UpdateInstaller.shouldRetrySoon(after: error) { markChecked() }
+            state = .failed("Couldn't download NagMeNot \(release.version): \(error.localizedDescription)")
         }
     }
 

@@ -24,6 +24,7 @@ struct NagMeNotApp: App {
                         list.add(urls)
                         openWindow(id: "main")   // in case only the About window is open
                     }
+                    appDelegate.list = list
                     appDelegate.onQuit = { [updater] in updater.installOnQuitIfReady() }
                     updater.checkOnLaunch()
                     ScreenshotMode.run(list: list, openWindow: openWindow)
@@ -41,6 +42,7 @@ struct NagMeNotApp: App {
 
         Window("About NagMeNot", id: "about") {
             AboutView()
+                .environmentObject(list)
                 .environmentObject(updater)
         }
         .windowResizability(.contentSize)
@@ -52,6 +54,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var handler: (([URL]) -> Void)?
     private var pending: [URL] = []
     var onQuit: (() -> Void)?
+    weak var list: ItemList?
+
+    /// Closing the window or quitting finishes the apps still waiting instead of silently skipping them.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard let list, list.isBusy else { return .terminateNow }
+            Task {
+                await list.waitUntilIdle()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { onQuit?() }

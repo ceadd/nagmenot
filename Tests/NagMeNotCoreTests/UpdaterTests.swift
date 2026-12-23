@@ -178,4 +178,10 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(UpdateInstaller.takeFailureReport(at: status), "The downloaded update is damaged.")
         XCTAssertNil(UpdateInstaller.takeFailureReport(at: status))
     }
+
+    func testOnlyInterruptedDownloadsRetryRightAway() {
+        XCTAssertTrue(UpdateInstaller.shouldRetrySoon(after: URLError(.networkConnectionLost)))
+        XCTAssertTrue(UpdateInstaller.shouldRetrySoon(after: CancellationError()))
+        XCTAssertFalse(UpdateInstaller.shouldRetrySoon(after: UpdateError("The downloaded app is damaged.")))
+    }
 }

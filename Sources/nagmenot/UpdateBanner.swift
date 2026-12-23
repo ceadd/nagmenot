@@ -1,14 +1,17 @@
 import SwiftUI
+import NagMeNotCore
 
 /// Thin bar above the drop zone for update news.
 struct UpdateBanner: View {
     @EnvironmentObject var updater: UpdateManager
+    @EnvironmentObject var list: ItemList
 
     var body: some View {
         switch updater.state {
         case .ready(let v):
             bar(icon: "arrow.down.circle.fill", text: "NagMeNot \(v) is ready to install.") {
                 Button("Restart Now") { updater.restartNow() }
+                    .disabled(list.isBusy)   // apps still being cleared
                     .help("Install the update and reopen NagMeNot")
             }
         case .downloading(let v):

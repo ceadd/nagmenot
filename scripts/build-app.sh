@@ -3,7 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-VERSION="${VERSION:-1.0.2}"
+VERSION="${VERSION:-1.0.3}"
 APP="build/NagMeNot.app"
 
 swift build -c release --arch arm64
@@ -50,6 +50,11 @@ codesign --force --options runtime -s - "$APP"
 codesign --verify --deep --strict "$APP"
 
 rm -f build/NagMeNot.zip
-ditto -c -k --keepParent "$APP" build/NagMeNot.zip
+# No resource forks or attributes: plain `unzip` would turn them into ._ files that break the signature.
+ditto -c -k --norsrc --noextattr --keepParent "$APP" build/NagMeNot.zip
+CHECK="$(mktemp -d)"
+trap 'rm -rf "$CHECK"' EXIT
+unzip -q build/NagMeNot.zip -d "$CHECK"
+codesign --verify --deep --strict "$CHECK/NagMeNot.app"
 echo "==> $APP"
 echo "==> build/NagMeNot.zip (share this)"

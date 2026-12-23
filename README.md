@@ -41,7 +41,7 @@ The quick fix is a Terminal command, `xattr -cr /Applications/SomeApp.app`, whic
 ## Features
 
 - **Drag and drop:** drop one app or a whole stack on the window or the Dock icon, use **Open With → NagMeNot**, or click **Choose Apps…**
-- **Does one thing:** it runs `xattr -cr` on the app you drop, nothing else. It doesn't change, re-sign, or upload anything.
+- **Does one thing:** it runs `xattr -crs` on the app you drop, nothing else. It doesn't change, re-sign, or upload anything.
 - **Handles protected apps:** if your account can't change an app, macOS asks for your password and NagMeNot tries again.
 - **Open it right away:** every cleared app gets an **Open** button.
 - **Automatic updates:** new versions install themselves and clear their own warning, so NagMeNot never nags you either.
@@ -69,7 +69,7 @@ On newer versions of macOS, changing another app can need the **App Management**
 
 ### Updates
 
-NagMeNot checks GitHub for a new version once a day. When it finds one, it downloads in the background and a banner appears. Click **Restart Now**, or just keep working and it installs the next time you quit. The update runs `xattr -cr` on the new NagMeNot, so you won't see the warning again. To check by hand, use **NagMeNot → Check for Updates…**
+NagMeNot checks GitHub for a new version once a day. When it finds one, it downloads in the background and a banner appears. Click **Restart Now**, or just keep working and it installs the next time you quit. The update runs `xattr -crs` on the new NagMeNot, so you won't see the warning again. To check by hand, use **NagMeNot → Check for Updates…**
 
 <p align="center">
   <img src="docs/images/about.png" width="420" alt="About NagMeNot">

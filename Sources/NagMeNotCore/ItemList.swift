@@ -40,6 +40,11 @@ public final class ItemList: ObservableObject {
         }
     }
 
+    /// Returns once every queued app has been dealt with, including any added while waiting.
+    public func waitUntilIdle() async {
+        while isBusy, let tail { await tail.value }
+    }
+
     public func remove(_ item: Item) { items.removeAll { $0 === item } }
 
     public func clearFinished() { items.removeAll { $0.result != nil } }

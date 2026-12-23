@@ -119,7 +119,7 @@ public enum UpdateInstaller {
     }
 
     /// Downloads and unpacks the release, checks it really is NagMeNot at the expected
-    /// version, and runs `xattr -cr` on it. Returns the staged .app, ready to swap in.
+    /// version, and runs `xattr -crs` on it. Returns the staged .app, ready to swap in.
     public static func stage(_ release: ReleaseInfo, bundleID: String) async throws -> URL {
         let fm = FileManager.default
         try? fm.removeItem(at: workRoot)   // leftovers from an earlier, unfinished update
@@ -148,8 +148,8 @@ public enum UpdateInstaller {
               v == release.version else {
             throw UpdateError("The download doesn't look like NagMeNot \(release.version), so it wasn't installed.")
         }
-        // Same as running `xattr -cr` on it: removes the "downloaded from the internet" warning.
-        _ = try run("/usr/bin/xattr", ["-cr", app.path])
+        // Same as dropping it on NagMeNot: removes the "downloaded from the internet" warning.
+        _ = try run("/usr/bin/xattr", [Unquarantine.clearFlags, app.path])
         guard try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]) == 0 else {
             throw UpdateError("The downloaded app is damaged (signature check failed).")
         }
@@ -158,7 +158,7 @@ public enum UpdateInstaller {
 
     /// The helper. Arguments: pid staged target relaunch quitTimeoutTicks log status.
     /// Waits for the old app to quit (forcing it if it hangs), checks the new app's signature,
-    /// swaps it in keeping a backup, runs `xattr -cr` on it, checks it again (rolling back if
+    /// swaps it in keeping a backup, runs `xattr -crs` on it, checks it again (rolling back if
     /// it's bad), and reopens it. Every failure reopens whatever app is in place and writes a
     /// one-line reason to the status file for the app to show.
     static let swapScript = #"""
@@ -197,7 +197,7 @@ public enum UpdateInstaller {
       if mv "$backup" "$target"; then fail "NagMeNot couldn't put the new version in place."; fi
       report "The update failed and the old version couldn't be put back. It's at $backup"; exit 1
     fi
-    /usr/bin/xattr -cr "$target"
+    /usr/bin/xattr -crs "$target"
     if ! verify "$target"; then
       echo "new app failed its check after the move, rolling back"
       rm -rf "$target" && mv "$backup" "$target" && fail "The new version didn't pass its check, so the old one was put back."
@@ -244,6 +244,12 @@ public enum UpdateInstaller {
         let rc = posix_spawn(&pid, "/bin/sh", &actions, &attr, cArgs, environ)
         guard rc == 0 else { throw UpdateError("Couldn't start the installer (error \(rc)).") }
         return pid
+    }
+
+    /// A download cut off by the network is worth retrying at the next launch. Anything else (a bad
+    /// release, say) would only fail again, so it waits for the next daily check.
+    public static func shouldRetrySoon(after error: Error) -> Bool {
+        error is URLError || error is CancellationError
     }
 
     @discardableResult

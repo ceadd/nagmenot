@@ -35,6 +35,52 @@ final class UnquarantineTests: XCTestCase {
         XCTAssertFalse(hasQuarantine(inner), "the flag inside the linked app must be cleared too")
     }
 
+    func testLinksInsideTheAppAreNotFollowed() async throws {
+        let fm = FileManager.default
+        let app = dir.appendingPathComponent("Links.app")
+        let contents = app.appendingPathComponent("Contents")
+        try fm.createDirectory(at: contents, withIntermediateDirectories: true)
+        quarantine(contents)
+        let outside = dir.appendingPathComponent("outside.txt")
+        try "x".write(to: outside, atomically: true, encoding: .utf8)
+        quarantine(outside)
+        try fm.createSymbolicLink(at: contents.appendingPathComponent("out"), withDestinationURL: outside)
+        try fm.createSymbolicLink(atPath: contents.appendingPathComponent("broken").path,
+                                  withDestinationPath: "/nonexistent/file")
+
+        let result = await Unquarantine.clear(app, allowAdminPrompt: false)
+        XCTAssertEqual(result, .cleared, "a broken link inside the app isn't a failure")
+        XCTAssertFalse(hasQuarantine(contents))
+        XCTAssertTrue(hasQuarantine(outside), "files outside the app must be left alone")
+    }
+
+    func testLockedFileIsReportedAsLocked() async throws {
+        let app = dir.appendingPathComponent("Locked.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let file = app.appendingPathComponent("held.txt")
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+        quarantine(file)
+        XCTAssertEqual(chflags(file.path, UInt32(UF_IMMUTABLE)), 0)
+        defer { chflags(file.path, 0) }
+
+        let result = await Unquarantine.clear(app, allowAdminPrompt: false)
+        XCTAssertEqual(result, .locked("held.txt"))
+    }
+
+    func testReadOnlyDiskIsRecognised() {
+        XCTAssertEqual(Unquarantine.classify(status: 1, stderr: "xattr: [Errno 30] Read-only file system: 'X.app'\n"),
+                       .readOnlyDisk)
+    }
+
+    func testLongErrorsAreShortened() {
+        let many = (1...300).map { "xattr: something odd: 'file\($0)'" }.joined(separator: "\n")
+        XCTAssertEqual(Unquarantine.classify(status: 1, stderr: many), .failed("xattr: something odd: 'file1'"))
+        guard case .failed(let m) = Unquarantine.classify(status: 1, stderr: String(repeating: "a", count: 5000)) else {
+            return XCTFail("expected a failure")
+        }
+        XCTAssertLessThanOrEqual(m.count, 201)
+    }
+
     func testIsAppBundle() throws {
         let fm = FileManager.default
         let app = dir.appendingPathComponent("Thing.app")

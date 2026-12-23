@@ -37,4 +37,15 @@ final class ItemListTests: XCTestCase {
         while list.isBusy { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertEqual(list.items.first?.result, .notAnApp)
     }
+
+    func testWaitUntilIdleFinishesEverythingQueued() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nmn-list-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let apps = (1...5).map { root.appendingPathComponent("App\($0).app") }
+        for app in apps { try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true) }
+        let list = ItemList()
+        list.add(apps)
+        await list.waitUntilIdle()
+        XCTAssertEqual(list.items.map(\.result), Array(repeating: .cleared, count: 5))
+    }
 }

@@ -1,7 +1,9 @@
 import SwiftUI
+import NagMeNotCore
 
 struct AboutView: View {
     @EnvironmentObject var updater: UpdateManager
+    @EnvironmentObject var list: ItemList
 
     var body: some View {
         VStack(spacing: 6) {
@@ -25,6 +27,7 @@ struct AboutView: View {
                 Spacer()
                 if case .ready = updater.state {
                     Button("Restart Now") { updater.restartNow() }
+                        .disabled(list.isBusy)   // apps still being cleared
                 } else {
                     Button("Check for Updates") { Task { await updater.check(userInitiated: true) } }
                         .disabled(updater.isBusy)
