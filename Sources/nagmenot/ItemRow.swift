@@ -39,7 +39,9 @@ struct ItemRow: View {
         case .notPermitted:
             Button("Open Settings") { NSWorkspace.shared.open(Self.appManagementSettings) }
         case nil:
-            EmptyView()
+            Button { list.stop(item) } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .help("Stop")
         default:
             Button { list.remove(item) } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
@@ -53,6 +55,7 @@ struct ItemRow: View {
         case .cleared: return "Done, it'll open without the warning now"
         case .notAnApp: return "Not an app, skipped"
         case .cancelled: return "Cancelled, your password is needed to change this app"
+        case .stopped: return "Stopped before it finished"
         case .notPermitted:
             return "macOS blocked this. Allow NagMeNot in System Settings → Privacy & Security → App Management, then drop it again."
         case .readOnlyDisk:
@@ -75,7 +78,7 @@ struct ItemRow: View {
         switch item.result {
         case .cleared: return "checkmark.circle.fill"
         case .notAnApp: return "info.circle"
-        case .cancelled: return "xmark.circle"
+        case .cancelled, .stopped: return "xmark.circle"
         default: return "exclamationmark.triangle.fill"
         }
     }
@@ -83,7 +86,7 @@ struct ItemRow: View {
     private var iconColor: Color {
         switch item.result {
         case .cleared: return .green
-        case .notAnApp, .cancelled: return .secondary
+        case .notAnApp, .cancelled, .stopped: return .secondary
         case .notPermitted, .readOnlyDisk, .locked: return .orange
         default: return .red
         }

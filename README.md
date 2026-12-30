@@ -36,12 +36,12 @@
 
 Plenty of great Mac apps on GitHub are made by people who don't pay Apple $99 a year for a Developer ID. When you open one, macOS says it "can't verify" the app and sends you to **System Settings → Privacy & Security → Open Anyway**. Every time, for every app.
 
-The quick fix is a Terminal command, `xattr -cr /Applications/SomeApp.app`, which removes the "downloaded from the internet" flag. NagMeNot runs that command for you. Drag the app in and you're done.
+The quick fix is a Terminal command, `xattr -cr /Applications/SomeApp.app`, which removes the "downloaded from the internet" flag. NagMeNot removes that flag for you. Drag the app in and you're done.
 
 ## Features
 
 - **Drag and drop:** drop one app or a whole stack on the window or the Dock icon, use **Open With → NagMeNot**, or click **Choose Apps…**
-- **Does one thing:** it runs `xattr -crs` on the app you drop, nothing else. It doesn't change, re-sign, or upload anything.
+- **Does one thing:** it removes the "downloaded from the internet" flag (`com.apple.quarantine`) from the app you drop, nothing else. It doesn't change the app's files, re-sign it, or upload anything.
 - **Handles protected apps:** if your account can't change an app, macOS asks for your password and NagMeNot tries again.
 - **Open it right away:** every cleared app gets an **Open** button.
 - **Automatic updates:** new versions install themselves and clear their own warning, so NagMeNot never nags you either.

@@ -1,7 +1,7 @@
 import Foundation
 
 public enum UnquarantineResult: Equatable, Sendable {
-    /// The app's extended attributes (including the quarantine flag) were removed.
+    /// The quarantine flag was removed from the app and everything in it.
     case cleared
     /// The dropped item isn't an .app bundle, so nothing was done.
     case notAnApp
@@ -15,38 +15,58 @@ public enum UnquarantineResult: Equatable, Sendable {
     case readOnlyDisk
     /// A file in the app (named here) is locked in Finder.
     case locked(String)
+    /// The user stopped it before it finished.
+    case stopped
     case failed(String)
+
+    /// Something went wrong that the user should hear about.
+    public var isProblem: Bool {
+        switch self {
+        case .cleared, .notAnApp, .cancelled, .stopped: return false
+        case .notPermitted, .permissionDenied, .readOnlyDisk, .locked, .failed: return true
+        }
+    }
 }
 
-/// Runs `xattr -crs` on an app so macOS stops showing the "can't verify" warning.
+/// Removes the quarantine flag from an app so macOS stops showing the "can't verify" warning.
 public enum Unquarantine {
     static let xattr = "/usr/bin/xattr"
-    /// Clear, recursively, acting on links themselves. Without `s`, xattr follows links inside the app:
-    /// it changes files outside the app (as root, after a password) and fails on broken links.
-    static let clearFlags = "-crs"
+    static let find = "/usr/bin/find"
+    static let flag = "com.apple.quarantine"
+    /// What follows the app's path in the `find` command. Only files that carry the flag are touched:
+    /// clearing every attribute (`xattr -cr`) also deletes the signatures of scripts inside the app,
+    /// and `xattr -dr` fails on read-only files that don't have the flag. Neither `find` nor
+    /// `xattr -s` follows links, so files outside the app are left alone.
+    static let clearArguments = ["-xattrname", flag, "-exec", xattr, "-ds", flag, "{}", "+"]
     static let osascript = "/usr/bin/osascript"
 
-    /// True for a directory whose name ends in `.app`.
+    /// True for a directory whose name ends in `.app` and that's laid out like an app: `Contents`
+    /// for Mac apps, `Wrapper` for iPhone and iPad apps, `Info.plist` for simulator apps.
     public static func isAppBundle(_ url: URL) -> Bool {
         guard url.isFileURL, url.pathExtension.lowercased() == "app" else { return false }
         var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return false }
+        // Can't look inside without a password: take its word for it.
+        guard fm.isExecutableFile(atPath: url.path) else { return true }
+        return ["Contents", "Wrapper", "Info.plist"].contains { fm.fileExists(atPath: url.appendingPathComponent($0).path) }
     }
 
-    /// Clears the app's extended attributes. If the user's account can't write to it and
+    /// Clears the app's quarantine flag. If the user's account can't write to it and
     /// `allowAdminPrompt` is true, retries through the standard macOS administrator prompt.
     public static func clear(_ app: URL, allowAdminPrompt: Bool = true) async -> UnquarantineResult {
-        guard isAppBundle(app) else { return .notAnApp }
-        // xattr -r doesn't descend into a symlinked folder, so work on the real app.
+        // Work on the real app, and check that rather than the link: a link can be called
+        // "X.app" and point at any folder.
         let app = app.resolvingSymlinksInPath()
-        let first = await run(xattr, [clearFlags, app.path])
+        guard isAppBundle(app) else { return .notAnApp }
+        let first = await run(find, [app.path] + clearArguments)
         let result = explain(classify(status: first.status, stderr: first.stderr), app)
-        guard result == .permissionDenied, allowAdminPrompt else { return result }
+        guard result == .permissionDenied, allowAdminPrompt, !Task.isCancelled else { return result }
 
         // The path is passed as an argument and quoted by AppleScript, never spliced into the source.
         let script = [
             "on run argv",
-            "do shell script \"\(xattr) \(clearFlags) \" & quoted form of (item 1 of argv) with administrator privileges",
+            "do shell script \"\(find) \" & quoted form of (item 1 of argv) & \" \(clearArguments.joined(separator: " "))\" with administrator privileges",
             "end run",
         ]
         let admin = await run(osascript, script.flatMap { ["-e", $0] } + [app.path])
@@ -81,7 +101,7 @@ public enum Unquarantine {
         if stderr.contains("Read-only file system") { return .readOnlyDisk }
         if stderr.contains("Operation not permitted") { return .notPermitted }
         if stderr.contains("Permission denied") { return .permissionDenied }
-        // xattr prints a line per file, so show only the first, and keep it to a sensible length.
+        // There's a line per file, so show only the first, and keep it to a sensible length.
         let line = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: \.isNewline).first.map(String.init) ?? "Exit status \(status)."
         return .failed(line.count > 200 ? line.prefix(200) + "…" : line)
@@ -89,10 +109,38 @@ public enum Unquarantine {
 
     struct Output: Sendable { var status: Int32; var stderr: String }
 
+    /// Lets a cancelled task end its command, whether or not it has started yet.
+    private final class Running: @unchecked Sendable {
+        private let lock = NSLock()
+        private let process: Process
+        private var cancelled = false
+        init(_ process: Process) { self.process = process }
+
+        func start() throws {
+            lock.lock(); defer { lock.unlock() }
+            if cancelled { throw CancellationError() }
+            try process.run()
+        }
+        func cancel() {
+            lock.lock(); defer { lock.unlock() }
+            cancelled = true
+            if process.isRunning { process.terminate() }
+        }
+    }
+
     static func run(_ exe: String, _ args: [String]) async -> Output {
+        let p = Process()
+        let running = Running(p)
+        return await withTaskCancellationHandler {
+            await launch(p, running, exe, args)
+        } onCancel: {
+            running.cancel()
+        }
+    }
+
+    private static func launch(_ p: Process, _ running: Running, _ exe: String, _ args: [String]) async -> Output {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let p = Process()
                 p.executableURL = URL(fileURLWithPath: exe)
                 p.arguments = args
                 let err = Pipe()
@@ -100,7 +148,7 @@ public enum Unquarantine {
                 p.standardOutput = FileHandle.nullDevice
                 p.standardError = err
                 do {
-                    try p.run()
+                    try running.start()
                 } catch {
                     continuation.resume(returning: Output(status: -1, stderr: error.localizedDescription)); return
                 }

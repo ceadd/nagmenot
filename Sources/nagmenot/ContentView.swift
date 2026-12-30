@@ -4,11 +4,13 @@ import NagMeNotCore
 
 struct ContentView: View {
     @EnvironmentObject var list: ItemList
+    @EnvironmentObject var appDelegate: AppDelegate
     @State private var isTargeted = false
     @State private var showImporter = false
 
     var body: some View {
         VStack(spacing: 0) {
+            if appDelegate.isFinishing { finishingBanner }
             UpdateBanner()
             dropZone
                 .padding(20)
@@ -34,6 +36,19 @@ struct ContentView: View {
             if case .success(let urls) = result { list.add(urls) }
         }
         .fileDialogDefaultDirectory(URL(fileURLWithPath: "/Applications"))
+    }
+
+    /// Shown when the user quits while apps are still waiting.
+    private var finishingBanner: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("Finishing your apps, then quitting…").font(.callout.weight(.medium))
+            Spacer()
+            Button("Quit Now") { appDelegate.quitNow() }
+                .help("Quit without clearing the apps still waiting")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(Color.accentColor.opacity(0.1))
     }
 
     private var dropZone: some View {

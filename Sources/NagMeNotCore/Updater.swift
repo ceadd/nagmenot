@@ -75,6 +75,14 @@ public enum UpdateChecker {
 }
 
 public enum UpdateInstaller {
+    /// The default limit is 7 days, which a barely working connection could spend on "Downloading…".
+    static let downloadLimit: TimeInterval = 10 * 60
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = downloadLimit
+        return URLSession(configuration: config)
+    }()
+
     static let workPrefix = "nagmenot-update-"
 
     /// Where the swap helper writes what it did, for troubleshooting.
@@ -126,7 +134,7 @@ public enum UpdateInstaller {
         let work = workRoot.appendingPathComponent("\(workPrefix)\(UUID().uuidString)")
         try fm.createDirectory(at: work, withIntermediateDirectories: true)
 
-        let (downloaded, response) = try await URLSession.shared.download(from: release.zipURL)
+        let (downloaded, response) = try await session.download(from: release.zipURL)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             throw UpdateError("Download failed (status \(http.statusCode)).")
         }
@@ -149,7 +157,7 @@ public enum UpdateInstaller {
             throw UpdateError("The download doesn't look like NagMeNot \(release.version), so it wasn't installed.")
         }
         // Same as dropping it on NagMeNot: removes the "downloaded from the internet" warning.
-        _ = try run("/usr/bin/xattr", [Unquarantine.clearFlags, app.path])
+        _ = try run("/usr/bin/xattr", ["-crs", app.path])
         guard try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]) == 0 else {
             throw UpdateError("The downloaded app is damaged (signature check failed).")
         }
@@ -157,9 +165,10 @@ public enum UpdateInstaller {
     }
 
     /// The helper. Arguments: pid staged target relaunch quitTimeoutTicks log status.
-    /// Waits for the old app to quit (forcing it if it hangs), checks the new app's signature,
-    /// swaps it in keeping a backup, runs `xattr -crs` on it, checks it again (rolling back if
-    /// it's bad), and reopens it. Every failure reopens whatever app is in place and writes a
+    /// Waits for the old app to quit (forcing it if it hangs), moves the new app next to it and
+    /// checks it there, so running out of disk space can't harm the old one. Then exchanges the two,
+    /// checks again (exchanging back if it's bad), and reopens the app. If the installed app is
+    /// already newer, it's left alone. Every failure reopens whatever app is in place and writes a
     /// one-line reason to the status file for the app to show.
     static let swapScript = #"""
     pid="$1"; staged="$2"; target="$3"; relaunch="$4"; ticks="$5"; log="$6"; status="$7"
@@ -185,29 +194,56 @@ public enum UpdateInstaller {
     if alive; then echo "still running, sending KILL"; kill -KILL "$pid" 2>/dev/null; waitgone 25; fi
     if alive; then report "The old version wouldn't quit."; exit 1; fi
 
+    version() { /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
+    # Swaps two folders in one step, so losing power can't leave the app missing. Disks that can't
+    # do that get two moves instead (488 is renameatx_np, -2 the current folder, 2 RENAME_SWAP).
+    exchange() {
+      /usr/bin/perl -e 'exit(syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) == 0 ? 0 : 1)' "$1" "$2" 2>/dev/null && return 0
+      echo "swapping with separate moves"
+      mv "$1" "$1.old-$$" || return 1
+      if mv "$2" "$1"; then mv "$1.old-$$" "$2"; return 0; fi
+      mv "$1.old-$$" "$1"; return 1
+    }
+    cleanwork() {
+      work="$(dirname "$(dirname "$staged")")"
+      case "$(basename "$work")" in nagmenot-update-*) rm -rf "$work" ;; esac
+    }
+
     [ -d "$staged" ] || fail "The downloaded update was missing."
     verify "$staged" || fail "The downloaded update is damaged."
 
-    # From here a logout or shutdown must not stop us between the two moves.
+    have="$(version "$target")"; new="$(version "$staged")"
+    if [ -n "$have" ] && [ "$have" != "$new" ] && [ "$(printf '%s\n' "$have" "$new" | sort -V | tail -1)" = "$have" ]; then
+      echo "version $have is installed, which is newer than $new, leaving it alone"
+      rm -f "$status"; cleanwork; reopen; exit 0
+    fi
+
+    # From here a logout or shutdown must not stop us halfway.
     trap '' HUP INT TERM
-    backup="$target.old-$$"
-    mv "$target" "$backup" || fail "NagMeNot couldn't replace itself in $(dirname "$target")."
-    if ! mv "$staged" "$target"; then
-      echo "couldn't move the new app in, rolling back"
-      if mv "$backup" "$target"; then fail "NagMeNot couldn't put the new version in place."; fi
-      report "The update failed and the old version couldn't be put back. It's at $backup"; exit 1
+    incoming="$target.new-$$"
+    if ! mv "$staged" "$incoming"; then
+      rm -rf "$incoming"
+      fail "NagMeNot couldn't put the new version in $(dirname "$target")."
     fi
-    /usr/bin/xattr -crs "$target"
+    /usr/bin/xattr -crs "$incoming"
+    if ! verify "$incoming"; then rm -rf "$incoming"; fail "The new version was damaged while being copied."; fi
+    if ! exchange "$target" "$incoming"; then
+      rm -rf "$incoming"
+      if [ -d "$target" ]; then fail "NagMeNot couldn't replace itself in $(dirname "$target")."; fi
+      report "The update failed and the old version couldn't be put back. It's at $target.old-$$"; exit 1
+    fi
+    # $incoming is now the old version.
     if ! verify "$target"; then
-      echo "new app failed its check after the move, rolling back"
-      rm -rf "$target" && mv "$backup" "$target" && fail "The new version didn't pass its check, so the old one was put back."
-      report "The update failed and the old version couldn't be put back. It's at $backup"; exit 1
+      echo "new app failed its check after the swap, rolling back"
+      if exchange "$target" "$incoming"; then
+        rm -rf "$incoming"; fail "The new version didn't pass its check, so the old one was put back."
+      fi
+      report "The update failed and the old version couldn't be put back. It's at $incoming"; exit 1
     fi
-    rm -rf "$backup"
+    rm -rf "$incoming"
     trap - HUP INT TERM
     rm -f "$status"
-    work="$(dirname "$(dirname "$staged")")"
-    case "$(basename "$work")" in nagmenot-update-*) rm -rf "$work" ;; esac
+    cleanwork
     echo "installed"
     reopen
     sleep 2

@@ -54,16 +54,19 @@ final class UpdaterTests: XCTestCase {
     }
 
     /// A minimal real, ad-hoc signed app bundle whose version lives in a sealed resource.
-    private func fakeApp(_ name: String, version: String) throws -> URL {
+    private func fakeApp(_ name: String, version: String, short: String = "1.0", in folder: URL? = nil, megabytes: Int = 0) throws -> URL {
         let fm = FileManager.default
-        let app = dir.appendingPathComponent(name)
+        let app = (folder ?? dir).appendingPathComponent(name)
         try fm.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
         try fm.createDirectory(at: app.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
         let plist: [String: Any] = ["CFBundleIdentifier": "io.github.nagmenot.test", "CFBundleExecutable": "fake",
-                                    "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0"]
+                                    "CFBundlePackageType": "APPL", "CFBundleShortVersionString": short]
         (plist as NSDictionary).write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true)
         try fm.copyItem(atPath: "/usr/bin/true", toPath: app.appendingPathComponent("Contents/MacOS/fake").path)
         try version.write(to: app.appendingPathComponent("Contents/Resources/version.txt"), atomically: true, encoding: .utf8)
+        if megabytes > 0 {
+            try Data(count: megabytes << 20).write(to: app.appendingPathComponent("Contents/Resources/big"))
+        }
         XCTAssertEqual(try UpdateInstaller.run("/usr/bin/codesign", ["--force", "-s", "-", app.path]), 0)
         return app
     }
@@ -78,7 +81,7 @@ final class UpdaterTests: XCTestCase {
         return (st >> 8) & 0xff
     }
     private func leftovers(in folder: URL) throws -> [String] {
-        try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains(".old-") }
+        try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.contains(".old-") || $0.contains(".new-") }
     }
 
     /// Runs the real swap script on two fake app bundles.
@@ -146,8 +149,8 @@ final class UpdaterTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: status.path))
     }
 
-    /// The old app was moved aside but the new one can't move in: the old one is put back.
-    func testSwapRollsBackWhenNewAppCannotMoveIn() throws {
+    /// The new app can't be moved next to the old one: the old one is never touched.
+    func testSwapLeavesOldAppWhenNewAppCannotMoveIn() throws {
         let apps = dir.appendingPathComponent("apps")
         let target = try fakeApp("apps/NagMeNot.app", version: "old")
         let staged = try fakeApp("staged/NagMeNot.app", version: "new")
@@ -157,7 +160,47 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(try version(target), "old")
         XCTAssertEqual(try leftovers(in: apps), [])
         XCTAssertTrue(FileManager.default.fileExists(atPath: status.path))
-        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("rolling back"))
+    }
+
+    /// The update is on another disk from the app, and that disk fills up halfway through the copy.
+    /// Also covers disks that can't swap two folders in one step (HFS+).
+    func testSwapSurvivesAFullDisk() throws {
+        let mount = dir.appendingPathComponent("disk"), image = dir.appendingPathComponent("disk.dmg").path
+        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
+        guard try UpdateInstaller.run("/usr/bin/hdiutil", ["create", "-size", "8m", "-fs", "HFS+", "-volname", "NMNTest", image]) == 0,
+              try UpdateInstaller.run("/usr/bin/hdiutil", ["attach", image, "-nobrowse", "-mountpoint", mount.path]) == 0
+        else { throw XCTSkip("can't make a disk image here") }
+        defer { _ = try? UpdateInstaller.run("/usr/bin/hdiutil", ["detach", mount.path, "-force"]) }
+        let target = try fakeApp("NagMeNot.app", version: "old", in: mount)
+
+        XCTAssertEqual(try swap(try fakeApp("big/NagMeNot.app", version: "new", megabytes: 20), target), 1)
+        XCTAssertEqual(try version(target), "old")
+        XCTAssertEqual(try UpdateInstaller.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", target.path]), 0)
+        XCTAssertEqual(try leftovers(in: mount), [])
+
+        XCTAssertEqual(try swap(try fakeApp("small/NagMeNot.app", version: "new"), target), 0)
+        XCTAssertEqual(try version(target), "new")
+        XCTAssertEqual(try leftovers(in: mount), [])
+        XCTAssertTrue(try String(contentsOf: log, encoding: .utf8).contains("separate moves"))
+    }
+
+    /// The user installed something newer by hand while an update was waiting.
+    func testSwapNeverDowngrades() throws {
+        let target = try fakeApp("NagMeNot.app", version: "newer", short: "1.0.10")
+        XCTAssertEqual(try swap(try fakeApp("staged/NagMeNot.app", version: "older", short: "1.0.9"), target), 0)
+        XCTAssertEqual(try version(target), "newer")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: status.path), "nothing went wrong")
+    }
+
+    func testSwapUsesOneStepOnNormalDisks() throws {
+        let target = try fakeApp("NagMeNot.app", version: "old", short: "1.0.9")
+        XCTAssertEqual(try swap(try fakeApp("staged/NagMeNot.app", version: "new", short: "1.0.10"), target), 0)
+        XCTAssertEqual(try version(target), "new")
+        XCTAssertFalse(try String(contentsOf: log, encoding: .utf8).contains("separate moves"))
+    }
+
+    func testDownloadsHaveATimeLimit() {
+        XCTAssertEqual(UpdateInstaller.session.configuration.timeoutIntervalForResource, 600)
     }
 
     /// If the log can't be written, the helper still does its job (it used to exit at `exec`).

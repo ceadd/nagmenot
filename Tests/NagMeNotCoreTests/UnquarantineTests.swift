@@ -56,7 +56,7 @@ final class UnquarantineTests: XCTestCase {
 
     func testLockedFileIsReportedAsLocked() async throws {
         let app = dir.appendingPathComponent("Locked.app")
-        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
         let file = app.appendingPathComponent("held.txt")
         try "x".write(to: file, atomically: true, encoding: .utf8)
         quarantine(file)
@@ -84,7 +84,7 @@ final class UnquarantineTests: XCTestCase {
     func testIsAppBundle() throws {
         let fm = FileManager.default
         let app = dir.appendingPathComponent("Thing.app")
-        try fm.createDirectory(at: app, withIntermediateDirectories: true)
+        try fm.createDirectory(at: app.appendingPathComponent("Contents"), withIntermediateDirectories: true)
         let txt = dir.appendingPathComponent("Notes.txt")
         try "hi".write(to: txt, atomically: true, encoding: .utf8)
         let folder = dir.appendingPathComponent("Folder")
@@ -95,6 +95,12 @@ final class UnquarantineTests: XCTestCase {
         XCTAssertTrue(Unquarantine.isAppBundle(app))
         XCTAssertFalse(Unquarantine.isAppBundle(txt))
         XCTAssertFalse(Unquarantine.isAppBundle(folder))
+        let renamed = dir.appendingPathComponent("Photos.app")
+        try fm.createDirectory(at: renamed, withIntermediateDirectories: true)
+        XCTAssertFalse(Unquarantine.isAppBundle(renamed), "an ordinary folder renamed to .app isn't an app")
+        chmod(renamed.path, 0)
+        XCTAssertTrue(Unquarantine.isAppBundle(renamed), "can't look inside, so let the password prompt sort it out")
+        chmod(renamed.path, 0o755)
         XCTAssertFalse(Unquarantine.isAppBundle(fakeApp), "a plain file named .app isn't an app")
         XCTAssertFalse(Unquarantine.isAppBundle(dir.appendingPathComponent("Missing.app")))
     }
@@ -111,6 +117,62 @@ final class UnquarantineTests: XCTestCase {
         XCTAssertEqual(result, .cleared)
         XCTAssertFalse(hasQuarantine(app))
         XCTAssertFalse(hasQuarantine(bin))
+    }
+
+    /// A link can be named like an app and point at any folder.
+    func testLinkToAnOrdinaryFolderIsRejected() async throws {
+        let folder = dir.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("a.txt")
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+        quarantine(file)
+        let link = dir.appendingPathComponent("X.app")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        let result = await Unquarantine.clear(link, allowAdminPrompt: false)
+        XCTAssertEqual(result, .notAnApp)
+        XCTAssertTrue(hasQuarantine(file))
+    }
+
+    /// A script's signature lives in its extended attributes, so only the flag may be removed.
+    func testSignedScriptsKeepTheirSignature() async throws {
+        let app = dir.appendingPathComponent("Signed.app")
+        let macOS = app.appendingPathComponent("Contents/MacOS")
+        try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+        (["CFBundleIdentifier": "com.example.signed", "CFBundleExecutable": "main", "CFBundlePackageType": "APPL"] as NSDictionary)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"), atomically: true)
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: macOS.appendingPathComponent("main").path)
+        let script = macOS.appendingPathComponent("helper")
+        try "#!/bin/sh\n".write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+        XCTAssertEqual(try UpdateInstaller.run("/usr/bin/codesign", ["-f", "-s", "-", script.path]), 0)
+        XCTAssertEqual(try UpdateInstaller.run("/usr/bin/codesign", ["-f", "-s", "-", app.path]), 0)
+        quarantine(app); quarantine(script)
+
+        let result = await Unquarantine.clear(app, allowAdminPrompt: false)
+        XCTAssertEqual(result, .cleared)
+        XCTAssertFalse(hasQuarantine(script))
+        XCTAssertEqual(try UpdateInstaller.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]), 0)
+    }
+
+    func testReadOnlyFilesWithoutTheFlagDontNeedAPassword() async throws {
+        let contents = dir.appendingPathComponent("RO.app/Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let file = contents.appendingPathComponent("f")
+        try "x".write(to: file, atomically: true, encoding: .utf8)
+        chmod(file.path, 0o444)
+        quarantine(contents)
+        let result = await Unquarantine.clear(contents.deletingLastPathComponent(), allowAdminPrompt: false)
+        XCTAssertEqual(result, .cleared)
+        XCTAssertFalse(hasQuarantine(contents))
+    }
+
+    func testCancellingEndsTheCommand() async {
+        let started = Date()
+        let task = Task { await Unquarantine.run("/bin/sleep", ["30"]) }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        task.cancel()
+        _ = await task.value
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
     }
 
     func testClearRejectsNonApps() async throws {
